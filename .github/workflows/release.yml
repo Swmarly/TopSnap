@@ -1,0 +1,61 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Select stable x64 Rust
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - name: Test and package both editions
+        id: package
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            ./scripts/package.ps1 -Tag $env:GITHUB_REF_NAME
+          } else {
+            ./scripts/package.ps1
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-x64
+          path: ${{ steps.package.outputs.dist }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-x64
+          path: dist
+      - name: Verify and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cd dist
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "TopSnap $GITHUB_REF_NAME" --generate-notes \
+            --notes 'Choose Setup for in-app updates or Portable for a standalone executable. Both are unsigned. The JSON and NUPKG files are for the updater.' \
+            TopSnap-Portable-x64.zip TopSnap-Setup-x64.exe releases.win.json \
+            "TopSnap-$version-full.nupkg" SHA256SUMS.txt
