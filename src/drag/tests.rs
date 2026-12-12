@@ -41,7 +41,7 @@ fn custom_title_bar_and_tab_region() {
         assert!(!window.is_null());
         for position in [-80, -70, -60, -50] {
             assert_eq!(
-                inspect_caption(window, POINT { x: position, y: 10 }).is_some(),
+                hit_test(window, POINT { x: position, y: 10 }) == Some(HTCAPTION as usize),
                 position == -80
             );
         }
@@ -64,7 +64,7 @@ fn native_maximize_command_only_on_release() {
             0,
             w!("STATIC"),
             w!("TopSnap release test"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             50,
             30,
             500,
@@ -131,6 +131,62 @@ fn native_maximize_command_only_on_release() {
             0
         );
         assert_eq!(message.wParam, SC_MAXIMIZE as usize);
+        let mut process = 0;
+        let thread = GetWindowThreadProcessId(window, &mut process);
+        let detached_drag = Drag {
+            target: None,
+            started: false,
+            source_process: process,
+            ..drag
+        };
+        DRAG.set(Some(detached_drag));
+        movement(
+            null_mut(),
+            EVENT_SYSTEM_MOVESIZESTART,
+            window,
+            0,
+            0,
+            thread,
+            21,
+        );
+        assert!(!DRAG.get().unwrap().started);
+        created(null_mut(), EVENT_OBJECT_CREATE, window, 0, 0, thread, 21);
+        movement(
+            null_mut(),
+            EVENT_SYSTEM_MOVESIZESTART,
+            window,
+            0,
+            0,
+            thread,
+            21,
+        );
+        let tracked = DRAG.replace(None).unwrap();
+        assert!(tracked.started);
+        assert_eq!(tracked.target.unwrap().window, window);
+        assert_ne!(
+            SetWindowPos(
+                window,
+                null_mut(),
+                50,
+                60,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        finish(tracked, 23, window, false);
+        assert_ne!(
+            PeekMessageW(
+                &mut message,
+                window,
+                WM_SYSCOMMAND,
+                WM_SYSCOMMAND,
+                PM_REMOVE
+            ),
+            0
+        );
+        assert_eq!(message.wParam, SC_MAXIMIZE as usize);
         DestroyWindow(window);
     }
 }
@@ -145,6 +201,8 @@ fn sample() -> Drag {
         down: POINT { x: 90, y: 100 },
         time: 20,
         started: true,
+        source_process: 0,
+        detached: None,
         release: Some((POINT { x: -1000, y: -240 }, 22)),
         target: Some(Target {
             window: null_mut(),

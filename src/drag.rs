@@ -21,6 +21,8 @@ struct Drag {
     down: POINT,
     time: u32,
     target: Option<Target>,
+    source_process: u32,
+    detached: Option<Target>,
     started: bool,
     release: Option<(POINT, u32)>,
 }
@@ -62,6 +64,8 @@ unsafe extern "system" fn mouse(code: i32, message: usize, data: isize) -> isize
                     down: input.pt,
                     time: input.time,
                     target: None,
+                    source_process: 0,
+                    detached: None,
                     started: false,
                     release: None,
                 }));
@@ -88,19 +92,8 @@ unsafe extern "system" fn keyboard(code: i32, message: usize, data: isize) -> is
     }
     CallNextHookEx(null_mut(), code, message, data)
 }
-unsafe fn caption(point: POINT) -> Option<Target> {
-    inspect_caption(GetAncestor(WindowFromPoint(point), GA_ROOT), point)
-}
-unsafe fn inspect_caption(window: HWND, point: POINT) -> Option<Target> {
+unsafe fn hit_test(window: HWND, point: POINT) -> Option<usize> {
     if i16::try_from(point.x).is_err() || i16::try_from(point.y).is_err() {
-        return None;
-    }
-    let thread = GetWindowThreadProcessId(window, null_mut());
-    let mut rect = RECT::default();
-    if thread == 0
-        || GetWindowLongW(window, GWL_STYLE) as u32 & WS_MAXIMIZEBOX == 0
-        || GetWindowRect(window, &mut rect) == 0
-    {
         return None;
     }
     let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
@@ -114,7 +107,17 @@ unsafe fn inspect_caption(window: HWND, point: POINT) -> Option<Target> {
         30,
         &mut hit,
     ) == 0
-        || hit != HTCAPTION as usize
+    {
+        return None;
+    }
+    Some(hit)
+}
+unsafe fn snapshot(window: HWND) -> Option<Target> {
+    let thread = GetWindowThreadProcessId(window, null_mut());
+    let mut rect = RECT::default();
+    if thread == 0
+        || GetWindowLongW(window, GWL_STYLE) as u32 & (WS_MAXIMIZEBOX | WS_CHILD) != WS_MAXIMIZEBOX
+        || GetWindowRect(window, &mut rect) == 0
     {
         return None;
     }
@@ -131,10 +134,49 @@ pub unsafe fn press(time: u32) {
     if drag.time != time || drag.target.is_some() {
         return;
     }
-    let target = caption(drag.down);
+    let window = GetAncestor(WindowFromPoint(drag.down), GA_ROOT);
+    let hit = hit_test(window, drag.down);
+    let target = if hit == Some(HTCAPTION as usize) {
+        snapshot(window)
+    } else {
+        None
+    };
+    let mut source_process = 0;
+    if hit == Some(HTCLIENT as usize) && snapshot(window).is_some() {
+        GetWindowThreadProcessId(window, &mut source_process);
+    }
     if let Some(mut current) = DRAG.get().filter(|current| current.time == time) {
         current.target = target;
-        DRAG.set(target.map(|_| current));
+        current.source_process = source_process;
+        DRAG.set((target.is_some() || source_process != 0).then_some(current));
+    }
+}
+unsafe extern "system" fn created(
+    _: HWINEVENTHOOK,
+    _: u32,
+    window: HWND,
+    object: i32,
+    child: i32,
+    thread: u32,
+    time: u32,
+) {
+    let Some(mut drag) = DRAG.get() else { return };
+    if object != OBJID_WINDOW
+        || child != 0
+        || drag.source_process == 0
+        || drag.started
+        || !after(time, drag.time)
+        || drag.release.is_some_and(|(_, up)| !after(up, time))
+    {
+        return;
+    }
+    let mut process = 0;
+    if GetWindowThreadProcessId(window, &mut process) != thread || process != drag.source_process {
+        return;
+    }
+    if let Some(target) = snapshot(window) {
+        drag.detached = Some(target);
+        DRAG.set(Some(drag));
     }
 }
 unsafe extern "system" fn movement(
@@ -153,12 +195,14 @@ unsafe extern "system" fn movement(
     if !after(time, drag.time) {
         return;
     }
-    if event == EVENT_SYSTEM_MOVESIZESTART && drag.target.is_none() {
+    if event == EVENT_SYSTEM_MOVESIZESTART && drag.target.is_none() && drag.source_process == 0 {
         press(drag.time);
         let Some(current) = DRAG.get() else { return };
         drag = current;
     }
-    let Some(target) = drag.target else { return };
+    let Some(target) = drag.target.or(drag.detached) else {
+        return;
+    };
     if window != target.window || thread != target.thread {
         return;
     }
@@ -168,6 +212,7 @@ unsafe extern "system" fn movement(
             return;
         }
         drag.started = true;
+        drag.target = Some(target);
         DRAG.set(Some(drag));
         return;
     }
@@ -195,6 +240,7 @@ unsafe fn finish(drag: Drag, time: u32, foreground: HWND, held: bool) {
         || GetMonitorInfoW(monitor, &mut info) == 0
         || GetWindowRect(window, &mut rect) == 0
         || foreground != window
+        || IsWindowVisible(window) == 0
         || IsZoomed(window) != 0
         || IsIconic(window) != 0
         || GetWindowThreadProcessId(window, null_mut()) != target.thread
@@ -214,7 +260,7 @@ unsafe fn finish(drag: Drag, time: u32, foreground: HWND, held: bool) {
         PostMessageW(window, WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
     }
 }
-pub struct Hooks(HWINEVENTHOOK, HHOOK, HHOOK);
+pub struct Hooks(HWINEVENTHOOK, HWINEVENTHOOK, HHOOK, HHOOK);
 impl Hooks {
     pub unsafe fn install(host: HWND) -> Result<Self> {
         HOST.set(host);
@@ -229,10 +275,19 @@ impl Hooks {
                 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             ),
+            SetWinEventHook(
+                EVENT_OBJECT_CREATE,
+                EVENT_OBJECT_CREATE,
+                null_mut(),
+                Some(created),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            ),
             SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0),
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0),
         );
-        if hooks.0.is_null() || hooks.1.is_null() || hooks.2.is_null() {
+        if hooks.0.is_null() || hooks.1.is_null() || hooks.2.is_null() || hooks.3.is_null() {
             return Err("Could not install input and move observers.");
         }
         Ok(hooks)
@@ -241,10 +296,12 @@ impl Hooks {
 impl Drop for Hooks {
     fn drop(&mut self) {
         unsafe {
-            if !self.0.is_null() {
-                UnhookWinEvent(self.0);
+            for hook in [self.0, self.1] {
+                if !hook.is_null() {
+                    UnhookWinEvent(hook);
+                }
             }
-            for hook in [self.1, self.2] {
+            for hook in [self.2, self.3] {
                 if !hook.is_null() {
                     UnhookWindowsHookEx(hook);
                 }
