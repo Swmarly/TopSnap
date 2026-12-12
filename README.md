@@ -8,6 +8,7 @@
 
 <br />
 <div align="center">
+  <img src=".github/topsnap.svg" alt="TopSnap icon" width="96" height="96" />
   <h1>TopSnap</h1>
   <p>
     Drag a window to the top to maximize it. Keep the sides and corners free.
