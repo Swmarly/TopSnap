@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <title>TopSnap</title>
-  <path fill="#0875cd" d="M4 2h24v1h1v1h1v1h1v23h-1v1h-1v1H3v-1H2v-1H1V5h1V4h1V3h1Z"/>
-  <path fill="#fff" d="M5 6h22v3H5zM15 11h2v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h-7v6h-4v-6H7v-1h1v-1h1v-1h1v-1h1v-1h1v-1h1v-1h1v-1h1Z"/>
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#0875cd"/>
+  <path d="M8 8h16M16 24V13m-5 5 5-5 5 5" fill="none" stroke="#fff"
+        stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

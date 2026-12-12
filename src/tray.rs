@@ -23,27 +23,52 @@ thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static RESTART: Cell<u32> = const { Cell::new(0) };
 }
+fn on_stroke(point: (f32, f32), start: (f32, f32), end: (f32, f32)) -> bool {
+    let width = end.0 - start.0;
+    let height = end.1 - start.1;
+    let offset_x = point.0 - start.0;
+    let offset_y = point.1 - start.1;
+    let position = ((offset_x * width + offset_y * height) / (width * width + height * height))
+        .clamp(0.0, 1.0);
+    (offset_x - position * width).powi(2) + (offset_y - position * height).powi(2)
+        <= 1.25_f32.powi(2)
+}
+
 unsafe fn glyph() -> HICON {
-    let mut pixels = [0u32; 32 * 32];
-    for row in 0..32usize {
-        for column in 0..32usize {
-            let center = column.abs_diff(15).min(column.abs_diff(16));
-            let pixel = &mut pixels[(31 - row) * 32 + column];
-            if center < 15 && (2..30).contains(&row) && center + row.abs_diff(16) < 26 {
-                *pixel = if ENABLED.get() {
-                    0xff0875cd
-                } else {
-                    0xff636a73
-                };
-                if (center < 11 && (6..9).contains(&row))
-                    || ((11..20).contains(&row) && center <= row - 11)
-                    || (center < 2 && (17..26).contains(&row))
+    let tile = if ENABLED.get() {
+        [8, 117, 205]
+    } else {
+        [99, 106, 115]
+    };
+    let strokes = [
+        ((8.0, 8.0), (24.0, 8.0)),
+        ((16.0, 24.0), (16.0, 13.0)),
+        ((11.0, 18.0), (16.0, 13.0)),
+        ((16.0, 13.0), (21.0, 18.0)),
+    ];
+    let pixels: [u32; 32 * 32] = std::array::from_fn(|index| {
+        let mut fill = 0;
+        let mut ink = 0;
+        for sample in 0..16 {
+            let horizontal = (index % 32) as f32 + (sample % 4) as f32 * 0.25 + 0.125;
+            let vertical = (index / 32) as f32 + (sample / 4) as f32 * 0.25 + 0.125;
+            let corner_x = (horizontal - 16.0).abs().max(8.0) - 8.0;
+            let corner_y = (vertical - 16.0).abs().max(8.0) - 8.0;
+            if corner_x * corner_x + corner_y * corner_y <= 49.0 {
+                if strokes
+                    .iter()
+                    .any(|&(start, end)| on_stroke((horizontal, vertical), start, end))
                 {
-                    *pixel = 0xffffffff;
+                    ink += 1;
+                } else {
+                    fill += 1;
                 }
             }
         }
-    }
+        let [red, green, blue] = tile.map(|channel| (channel * fill + 255 * ink + 8) / 16);
+        let alpha = (255 * (fill + ink) + 8) / 16;
+        (alpha << 24) | (red << 16) | (green << 8) | blue
+    });
     CreateIcon(
         GetModuleHandleW(null()),
         32,
