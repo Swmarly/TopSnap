@@ -2,6 +2,11 @@ name: Windows release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub Release from main using the Cargo.toml version (uncheck for build only)
+        type: boolean
+        default: true
   push:
     tags: ['v*']
 
@@ -11,6 +16,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -25,6 +32,9 @@ jobs:
         id: package
         shell: pwsh
         run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and '${{ inputs.publish }}' -eq 'true' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Select main to publish a release, or uncheck Publish to build this ref.'
+          }
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             ./scripts/package.ps1 -Tag $env:GITHUB_REF_NAME
           } else {
@@ -38,7 +48,8 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' || (inputs.publish && github.ref == 'refs/heads/main')
+    concurrency: release-${{ needs.build.outputs.version }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -50,12 +61,27 @@ jobs:
       - name: Verify and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
         run: |
-          version=${GITHUB_REF_NAME#v}
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$VERSION"
           cd dist
           tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "TopSnap $GITHUB_REF_NAME" --generate-notes \
-            --notes 'Choose Setup for in-app updates or Portable for a standalone executable. Both are unsigned. The JSON and NUPKG files are for the updater.' \
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_NAME" == "$tag" ]]
+            args=(--verify-tag)
+          else
+            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+            if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+              echo "::error::Tag $tag already exists. Re-run its tag workflow or bump the version for a new release."
+              exit 1
+            fi
+            args=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${args[@]}" \
+            --title "TopSnap $tag" --generate-notes \
+            --notes 'Windows 11 x64: choose **Setup** for in-app updates or **Portable** to run without installing. The JSON and NUPKG files are for the updater.' \
             TopSnap-Portable-x64.zip TopSnap-Setup-x64.exe releases.win.json \
-            "TopSnap-$version-full.nupkg" SHA256SUMS.txt
+            "TopSnap-$VERSION-full.nupkg" SHA256SUMS.txt

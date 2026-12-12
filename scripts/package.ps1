@@ -57,4 +57,7 @@ Copy-Item "$feed/releases.win.json","$feed/$package" $output.FullName
     "$((Get-FileHash "$output/$_").Hash)  $_"
 } | Set-Content "$output/SHA256SUMS.txt" -Encoding ASCII
 Get-ChildItem $output.FullName
-if ($env:GITHUB_OUTPUT) { "dist=target/dist/$version" >> $env:GITHUB_OUTPUT }
+if ($env:GITHUB_OUTPUT) {
+    "dist=target/dist/$version" >> $env:GITHUB_OUTPUT
+    "version=$version" >> $env:GITHUB_OUTPUT
+}
