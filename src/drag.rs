@@ -112,13 +112,14 @@ unsafe fn hit_test(window: HWND, point: POINT) -> Option<usize> {
     }
     Some(hit)
 }
+unsafe fn maximizable(window: HWND) -> bool {
+    GetWindowLongW(window, GWL_STYLE) as u32 & (WS_MAXIMIZEBOX | WS_CHILD) == WS_MAXIMIZEBOX
+}
+
 unsafe fn snapshot(window: HWND) -> Option<Target> {
     let thread = GetWindowThreadProcessId(window, null_mut());
     let mut rect = RECT::default();
-    if thread == 0
-        || GetWindowLongW(window, GWL_STYLE) as u32 & (WS_MAXIMIZEBOX | WS_CHILD) != WS_MAXIMIZEBOX
-        || GetWindowRect(window, &mut rect) == 0
-    {
+    if thread == 0 || !maximizable(window) || GetWindowRect(window, &mut rect) == 0 {
         return None;
     }
     Some(Target {
@@ -142,7 +143,7 @@ pub unsafe fn press(time: u32) {
         None
     };
     let mut source_process = 0;
-    if hit == Some(HTCLIENT as usize) && snapshot(window).is_some() {
+    if hit == Some(HTCLIENT as usize) && maximizable(window) {
         GetWindowThreadProcessId(window, &mut source_process);
     }
     if let Some(mut current) = DRAG.get().filter(|current| current.time == time) {

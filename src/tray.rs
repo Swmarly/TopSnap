@@ -1,6 +1,6 @@
 use crate::{
     drag::{self, Hooks},
-    report, settings, wide, Result,
+    report, settings, Result,
 };
 use std::{
     cell::Cell,
@@ -23,81 +23,39 @@ thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static RESTART: Cell<u32> = const { Cell::new(0) };
 }
-fn on_stroke(point: (f32, f32), start: (f32, f32), end: (f32, f32)) -> bool {
-    let width = end.0 - start.0;
-    let height = end.1 - start.1;
-    let offset_x = point.0 - start.0;
-    let offset_y = point.1 - start.1;
-    let position = ((offset_x * width + offset_y * height) / (width * width + height * height))
-        .clamp(0.0, 1.0);
-    (offset_x - position * width).powi(2) + (offset_y - position * height).powi(2)
-        <= 1.25_f32.powi(2)
-}
-
-unsafe fn glyph() -> HICON {
-    let tile = if ENABLED.get() {
-        [8, 117, 205]
-    } else {
-        [99, 106, 115]
-    };
-    let strokes = [
-        ((8.0, 8.0), (24.0, 8.0)),
-        ((16.0, 24.0), (16.0, 13.0)),
-        ((11.0, 18.0), (16.0, 13.0)),
-        ((16.0, 13.0), (21.0, 18.0)),
-    ];
-    let pixels: [u32; 32 * 32] = std::array::from_fn(|index| {
-        let mut fill = 0;
-        let mut ink = 0;
-        for sample in 0..16 {
-            let horizontal = (index % 32) as f32 + (sample % 4) as f32 * 0.25 + 0.125;
-            let vertical = (index / 32) as f32 + (sample / 4) as f32 * 0.25 + 0.125;
-            let corner_x = (horizontal - 16.0).abs().max(8.0) - 8.0;
-            let corner_y = (vertical - 16.0).abs().max(8.0) - 8.0;
-            if corner_x * corner_x + corner_y * corner_y <= 49.0 {
-                if strokes
-                    .iter()
-                    .any(|&(start, end)| on_stroke((horizontal, vertical), start, end))
-                {
-                    ink += 1;
-                } else {
-                    fill += 1;
-                }
-            }
-        }
-        let [red, green, blue] = tile.map(|channel| (channel * fill + 255 * ink + 8) / 16);
-        let alpha = (255 * (fill + ink) + 8) / 16;
-        (alpha << 24) | (red << 16) | (green << 8) | blue
-    });
-    CreateIcon(
-        GetModuleHandleW(null()),
-        32,
-        32,
-        1,
-        32,
-        [0u8; 128].as_ptr(),
-        pixels.as_ptr().cast(),
-    )
-}
 unsafe fn icon(window: HWND, action: u32) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
         uID: 1,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-        uCallbackMessage: TRAY,
-        hIcon: glyph(),
         ..Default::default()
     };
-    let tip = wide(if ENABLED.get() {
-        "TopSnap - enabled"
-    } else {
-        "TopSnap - disabled"
-    });
-    data.szTip[..tip.len()].copy_from_slice(&tip);
-    let result = Shell_NotifyIconW(action, &data) != 0;
-    DestroyIcon(data.hIcon);
-    result
+    if action != NIM_DELETE {
+        let enabled = ENABLED.get();
+        let resource_id = if enabled { 1 } else { 2 };
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = TRAY;
+        data.hIcon = LoadImageW(
+            GetModuleHandleW(null()),
+            resource_id as *const u16,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_SHARED,
+        );
+        if data.hIcon.is_null() {
+            return false;
+        }
+        let tip = if enabled {
+            "TopSnap - enabled"
+        } else {
+            "TopSnap - disabled"
+        };
+        for (slot, character) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
+            *slot = character;
+        }
+    }
+    Shell_NotifyIconW(action, &data) != 0
 }
 unsafe fn menu(window: HWND) {
     let menu = CreatePopupMenu();
