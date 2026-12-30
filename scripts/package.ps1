@@ -1,4 +1,4 @@
-param([string]$Tag = '')
+param([string]$Tag = '', [string]$UiAccessSigningThumbprint = '')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
@@ -18,11 +18,27 @@ if ($env:GITHUB_ACTIONS -and "https://github.com/$env:GITHUB_REPOSITORY" -ne $me
     throw 'Set package.repository to your public update repository before building a fork.'
 }
 
+$channel = 'win'
+$location = 'PerUser'
+$features = 'installed'
+$signOptions = @()
+$distribution = $version
+if ($UiAccessSigningThumbprint) {
+    if ($UiAccessSigningThumbprint -notmatch '^[a-fA-F0-9]{40}$') {
+        throw 'Use the 40-character thumbprint of a trusted Authenticode certificate.'
+    }
+    $channel = 'win-uiaccess'
+    $location = 'PerMachine'
+    $features = 'ui-access'
+    $distribution = "$version-uiaccess"
+    $signOptions = @('--signParams', "/sha1 $UiAccessSigningThumbprint /fd SHA256 /tr http://timestamp.digicert.com /td SHA256")
+}
+
 $work = Join-Path 'target' ([guid]::NewGuid().ToString('N'))
 $portable = New-Item -ItemType Directory -Path "$work/portable" -Force
 $installed = New-Item -ItemType Directory -Path "$work/installed"
 $feed = New-Item -ItemType Directory -Path "$work/feed"
-$output = New-Item -ItemType Directory -Path "target/dist/$version" -Force
+$output = New-Item -ItemType Directory -Path "target/dist/$distribution" -Force
 $vpk = 'target/tools/vpk.exe'
 if (!(Test-Path $vpk)) {
     Invoke-Checked dotnet tool install vpk --tool-path target/tools --version 1.2.161
@@ -32,7 +48,7 @@ if (!(dotnet tool list --tool-path target/tools | Select-String '^vpk\s+1\.2\.16
 Invoke-Checked cargo test --locked --no-default-features
 Invoke-Checked cargo build --release --locked --no-default-features
 Invoke-Checked cargo test --locked --features installed --target-dir target/installed
-Invoke-Checked cargo build --release --locked --features installed --target-dir target/installed
+Invoke-Checked cargo build --release --locked --features $features --target-dir target/installed
 Copy-Item target/release/topsnap.exe $portable.FullName
 Copy-Item target/installed/release/topsnap.exe $installed.FullName
 foreach ($directory in $portable,$installed) {
@@ -40,24 +56,45 @@ foreach ($directory in $portable,$installed) {
 }
 Invoke-Checked $vpk pack --packId TopSnap --packVersion $version --packTitle TopSnap `
     --packAuthors Swmarly --packDir $installed.FullName --mainExe topsnap.exe `
-    --runtime win-x64 --channel win --instLocation PerUser --noPortable --delta None --outputDir $feed.FullName
-$index = Get-Content "$feed/releases.win.json" -Raw | ConvertFrom-Json
-$package = "TopSnap-$version-full.nupkg"
+    --runtime win-x64 --channel $channel --instLocation $location --noPortable --delta None --outputDir $feed.FullName @signOptions
+$index = Get-Content "$feed/releases.$channel.json" -Raw | ConvertFrom-Json
+$package = if ($UiAccessSigningThumbprint) {
+    "TopSnap-$version-$channel-full.nupkg"
+} else {
+    "TopSnap-$version-full.nupkg"
+}
 if ($index.Assets.Count -ne 1 -or $index.Assets[0].FileName -cne $package -or
     (Get-FileHash "$feed/$package").Hash -ne $index.Assets[0].SHA256) { throw 'Invalid update package' }
+if ($UiAccessSigningThumbprint) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead("$feed/$package")
+    try {
+        $executables = @($archive.Entries | Where-Object { $_.Name -ceq 'topsnap.exe' })
+        if ($executables.Count -ne 1) { throw 'Expected one TopSnap executable in the update package.' }
+        $signedExe = Join-Path $work 'signed-topsnap.exe'
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($executables[0], $signedExe)
+        $signature = Get-AuthenticodeSignature $signedExe
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $UiAccessSigningThumbprint) {
+            throw 'The packaged TopSnap executable must carry the specified trusted signature.'
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
 $env:TOPSNAP_TEST_FEED = $feed.FullName
+$env:TOPSNAP_TEST_CHANNEL = $channel
 Invoke-Checked cargo test --locked --features installed --target-dir target/installed local_release '--' --ignored
 
 $zip = 'TopSnap-Portable-x64.zip'
 $setup = 'TopSnap-Setup-x64.exe'
 Compress-Archive -Path "$portable/*" -DestinationPath "$output/$zip" -Force
-Copy-Item "$feed/TopSnap-win-Setup.exe" "$output/$setup"
-Copy-Item "$feed/releases.win.json","$feed/$package" $output.FullName
-@($zip,$setup,'releases.win.json',$package) | ForEach-Object {
+Copy-Item "$feed/TopSnap-$channel-Setup.exe" "$output/$setup"
+Copy-Item "$feed/releases.$channel.json","$feed/$package" $output.FullName
+@($zip,$setup,"releases.$channel.json",$package) | ForEach-Object {
     "$((Get-FileHash "$output/$_").Hash)  $_"
 } | Set-Content "$output/SHA256SUMS.txt" -Encoding ASCII
 Get-ChildItem $output.FullName
 if ($env:GITHUB_OUTPUT) {
-    "dist=target/dist/$version" >> $env:GITHUB_OUTPUT
+    "dist=target/dist/$distribution" >> $env:GITHUB_OUTPUT
     "version=$version" >> $env:GITHUB_OUTPUT
 }

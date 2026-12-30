@@ -71,7 +71,7 @@ Windows still handles dragging, restoring, title-bar double-clicks, and the maxi
 
 ### Prerequisites
 
-Windows 11 x64. Neither edition requires administrator privileges.
+Windows 11 x64. The standard Setup and Portable editions run with your normal Windows permissions.
 
 ### Installation
 
@@ -81,6 +81,12 @@ Choose one edition and run only one at a time.
 | --- | --- | --- |
 | [Setup][setup-url] | Run `TopSnap-Setup-x64.exe` to install for your Windows account. | In-app |
 | [Portable][portable-url] | Extract `TopSnap-Portable-x64.zip` and launch `topsnap.exe`. | Manual, no update checks |
+
+### Elevated windows
+
+The signed UIAccess Setup supports windows running as administrator. Windows asks for administrator approval when Setup installs TopSnap under Program Files. Later launches, including Start with Windows, use UIAccess without a UAC prompt.
+
+To upgrade from an earlier per-user installation, note whether **Start with Windows** is enabled, exit and uninstall the old copy, then run the signed UIAccess Setup. Re-enable the tray option if you used it before. Windows may ask for administrator approval when a later update replaces files in Program Files.
 
 Look for the **up arrow** icon in the Windows notification area. If it's not visible, open the hidden icons menu.
 
@@ -143,6 +149,14 @@ To package both editions, install the .NET 10 SDK and run:
 ```
 
 The script writes the installer, portable ZIP, update feed, and checksums to `target\dist\<version>\`.
+
+For the UIAccess Setup, use a trusted Authenticode code-signing certificate in the build user's certificate store:
+
+```powershell
+.\scripts\package.ps1 -UiAccessSigningThumbprint <thumbprint>
+```
+
+This writes to `target\dist\<version>-uiaccess\`. Publish the Setup and `releases.win-uiaccess.json` with its update package together. The separate update channel keeps Windows from receiving a UIAccess executable through an older per-user installation.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

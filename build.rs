@@ -99,6 +99,26 @@ fn main() -> io::Result<()> {
         resource(&mut output, RT_GROUP_ICON, id, &group);
     }
 
+    if env::var_os("CARGO_FEATURE_UI_ACCESS").is_some() {
+        const RT_MANIFEST: u16 = 24;
+        resource(
+            &mut output,
+            RT_MANIFEST,
+            1,
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="true"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#,
+        );
+        println!("cargo:rustc-link-arg-bin=topsnap=/MANIFEST:NO");
+    }
+
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("topsnap.res");
     fs::write(&path, output)?;
     println!("cargo:rustc-link-arg-bin=topsnap={}", path.display());

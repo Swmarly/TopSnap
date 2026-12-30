@@ -76,7 +76,7 @@ fn run(window: HWND, manual: bool) -> Result<()> {
         _ if !manual => return Ok(()),
         _ => return Err("Cannot check GitHub Releases. Check your connection and try again."),
     };
-    validate(&update)?;
+    validate(&update, cfg!(feature = "ui-access"))?;
     let asset = &update.TargetFullRelease;
     let prompt = wide(&format!(
         "TopSnap {} is available. You have {}.\n\nDownload the update and restart TopSnap now?",
@@ -106,10 +106,11 @@ fn run(window: HWND, manual: bool) -> Result<()> {
     Ok(())
 }
 
-fn validate(update: &UpdateInfo) -> Result<()> {
+fn validate(update: &UpdateInfo, ui_access: bool) -> Result<()> {
     let asset = &update.TargetFullRelease;
+    let channel_suffix = if ui_access { "-win-uiaccess" } else { "" };
     if asset.PackageId != "TopSnap"
-        || asset.FileName != format!("TopSnap-{}-full.nupkg", asset.Version)
+        || asset.FileName != format!("TopSnap-{}{channel_suffix}-full.nupkg", asset.Version)
         || !asset
             .Version
             .bytes()
@@ -150,20 +151,22 @@ fn local_release() {
     use std::fs;
     use velopack::{locator::create_config_from_root_dir, sources::FileSource};
     let feed = std::env::var_os("TOPSNAP_TEST_FEED").unwrap();
+    let channel = std::env::var("TOPSNAP_TEST_CHANNEL").unwrap_or_else(|_| "win".into());
     let root = std::env::temp_dir().join(format!("topsnap-update-test-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let config = create_config_from_root_dir(&root);
     fs::create_dir(&config.CurrentBinaryDir).unwrap();
     fs::write(&config.UpdateExePath, []).unwrap();
     let manager_for = |version: &str| {
-        fs::write(&config.ManifestPath,format!("<package><metadata><id>TopSnap</id><version>{version}</version><channel>win</channel><mainExe>topsnap.exe</mainExe></metadata></package>")).unwrap();
+        fs::write(&config.ManifestPath,format!("<package><metadata><id>TopSnap</id><version>{version}</version><channel>{channel}</channel><mainExe>topsnap.exe</mainExe></metadata></package>")).unwrap();
         UpdateManager::new(FileSource::new(&feed), None, Some(config.clone())).unwrap()
     };
     let manager = manager_for("0.0.1");
     let UpdateCheck::UpdateAvailable(mut update) = manager.check_for_updates().unwrap() else {
         panic!("No release")
     };
-    validate(&update).unwrap();
+    let ui_access = channel == "win-uiaccess";
+    validate(&update, ui_access).unwrap();
     download(&manager, &update, &config.PackagesDir).unwrap();
     let package = config.PackagesDir.join(&update.TargetFullRelease.FileName);
     fs::write(&package, b"corrupt").unwrap();
@@ -176,6 +179,6 @@ fn local_release() {
         UpdateCheck::NoUpdateAvailable
     ));
     update.TargetFullRelease.PackageId = "Other".into();
-    assert!(validate(&update).is_err());
+    assert!(validate(&update, ui_access).is_err());
     fs::remove_dir_all(root).unwrap();
 }
