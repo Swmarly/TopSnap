@@ -134,15 +134,20 @@ fn download(
     let asset = &update.TargetFullRelease;
     let package = packages.join(&asset.FileName);
     let bytes = std::fs::read(&package).map_err(|_| error)?;
-    let digest = Sha256::digest(bytes);
-    if !digest.iter().enumerate().all(|(index, byte)| {
-        let offset = index * 2;
-        u8::from_str_radix(&asset.SHA256[offset..offset + 2], 16) == Ok(*byte)
-    }) {
+    if !matches_sha256(&bytes, &asset.SHA256) {
         let _ = std::fs::remove_file(package);
         return Err(error);
     }
     Ok(())
+}
+
+pub(crate) fn matches_sha256(bytes: &[u8], expected: &str) -> bool {
+    expected.len() == 64
+        && expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && Sha256::digest(bytes).iter().enumerate().all(|(index, byte)| {
+            let offset = index * 2;
+            u8::from_str_radix(&expected[offset..offset + 2], 16) == Ok(*byte)
+        })
 }
 
 #[test]

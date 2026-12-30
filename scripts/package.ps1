@@ -85,12 +85,45 @@ $env:TOPSNAP_TEST_FEED = $feed.FullName
 $env:TOPSNAP_TEST_CHANNEL = $channel
 Invoke-Checked cargo test --locked --features installed --target-dir target/installed local_release '--' --ignored
 
+$migrationFeed = $null
+if ($UiAccessSigningThumbprint) {
+    $migration = New-Item -ItemType Directory -Path "$work/migration"
+    $migrationFeed = New-Item -ItemType Directory -Path "$work/migration-feed"
+    $machineSetup = "$feed/TopSnap-$channel-Setup.exe"
+    $signature = Get-AuthenticodeSignature $machineSetup
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $UiAccessSigningThumbprint) {
+        throw 'The migration installer must carry the specified trusted signature.'
+    }
+    Copy-Item $machineSetup "$migration/TopSnap-Machine-Setup.exe"
+    $env:TOPSNAP_MIGRATION_SETUP_SHA256 = (Get-FileHash $machineSetup).Hash
+    try {
+        Invoke-Checked cargo build --release --locked --features migrate-install --target-dir target/installed
+    } finally {
+        Remove-Item Env:TOPSNAP_MIGRATION_SETUP_SHA256
+    }
+    Copy-Item target/installed/release/topsnap.exe $migration.FullName
+    Invoke-Checked $vpk pack --packId TopSnap --packVersion $version --packTitle TopSnap `
+        --packAuthors Swmarly --packDir $migration.FullName --mainExe topsnap.exe `
+        --runtime win-x64 --channel win --instLocation PerUser --noPortable --delta None --outputDir $migrationFeed.FullName
+    $env:TOPSNAP_TEST_FEED = $migrationFeed.FullName
+    $env:TOPSNAP_TEST_CHANNEL = 'win'
+    Invoke-Checked cargo test --locked --features installed --target-dir target/installed local_release '--' --ignored
+}
+
 $zip = 'TopSnap-Portable-x64.zip'
 $setup = 'TopSnap-Setup-x64.exe'
 Compress-Archive -Path "$portable/*" -DestinationPath "$output/$zip" -Force
 Copy-Item "$feed/TopSnap-$channel-Setup.exe" "$output/$setup"
 Copy-Item "$feed/releases.$channel.json","$feed/$package" $output.FullName
-@($zip,$setup,"releases.$channel.json",$package) | ForEach-Object {
+$artifacts = @($zip,$setup,"releases.$channel.json",$package)
+if ($migrationFeed) {
+    $legacyFiles = @('releases.win.json', "TopSnap-$version-full.nupkg")
+    foreach ($file in $legacyFiles) {
+        Copy-Item "$migrationFeed/$file" $output.FullName
+    }
+    $artifacts += $legacyFiles
+}
+$artifacts | ForEach-Object {
     "$((Get-FileHash "$output/$_").Hash)  $_"
 } | Set-Content "$output/SHA256SUMS.txt" -Encoding ASCII
 Get-ChildItem $output.FullName

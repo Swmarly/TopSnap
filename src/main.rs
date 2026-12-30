@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod drag;
+#[cfg(feature = "migrate-install")]
+mod migration;
 mod settings;
 mod tray;
 #[cfg(feature = "installed")]
@@ -92,6 +94,10 @@ fn main() {
             .set_auto_apply_on_startup(false)
             .on_before_uninstall_fast_callback(|_| settings::remove_owned_startup())
             .run();
+    }
+    #[cfg(feature = "migrate-install")]
+    if mode.is_empty() && migration::run() {
+        return;
     }
     if let Err(error) = unsafe { run(&mode) } {
         if mode.is_empty() {

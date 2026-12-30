@@ -86,7 +86,7 @@ Choose one edition and run only one at a time.
 
 The signed UIAccess Setup supports windows running as administrator. Windows asks for administrator approval when Setup installs TopSnap under Program Files. Later launches, including Start with Windows, use UIAccess without a UAC prompt.
 
-To upgrade from an earlier per-user installation, note whether **Start with Windows** is enabled, exit and uninstall the old copy, then run the signed UIAccess Setup. Re-enable the tray option if you used it before. Windows may ask for administrator approval when a later update replaces files in Program Files.
+The built-in updater migrates earlier per-user installations to the signed Setup. Accept the update and approve the Windows administrator prompt. Existing shortcuts and startup entries forward to the new installation. Windows may ask for administrator approval when a later update replaces files in Program Files.
 
 Look for the **up arrow** icon in the Windows notification area. If it's not visible, open the hidden icons menu.
 
@@ -156,7 +156,7 @@ For the UIAccess Setup, use a trusted Authenticode code-signing certificate in t
 .\scripts\package.ps1 -UiAccessSigningThumbprint <thumbprint>
 ```
 
-This writes to `target\dist\<version>-uiaccess\`. Publish the Setup and `releases.win-uiaccess.json` with its update package together. The separate update channel keeps Windows from receiving a UIAccess executable through an older per-user installation.
+This writes to `target\dist\<version>-uiaccess\`. The output includes both update feeds. The original feed carries the migration installer for earlier versions, and the UIAccess feed serves the Program Files installation. The release workflow uses the repository secrets `TOPSNAP_SIGNING_PFX` (base64-encoded PFX) and `TOPSNAP_SIGNING_PASSWORD` to sign the published release.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
