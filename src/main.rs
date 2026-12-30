@@ -1,7 +1,11 @@
 #![windows_subsystem = "windows"]
 mod drag;
+#[cfg(any(feature = "machine-install", feature = "migrate-install"))]
+mod install_path;
 #[cfg(feature = "migrate-install")]
 mod migration;
+#[cfg(feature = "machine-install")]
+mod scheduled;
 mod settings;
 mod tray;
 #[cfg(feature = "installed")]
@@ -92,13 +96,34 @@ fn main() {
     if !matches!(mode.as_str(), "--guard" | "--reset") {
         velopack::VelopackApp::build()
             .set_auto_apply_on_startup(false)
-            .on_before_uninstall_fast_callback(|_| settings::remove_owned_startup())
+            .on_before_uninstall_fast_callback(|_| {
+                settings::remove_owned_startup();
+                #[cfg(feature = "machine-install")]
+                scheduled::remove();
+            })
             .run();
     }
     #[cfg(feature = "migrate-install")]
     if mode.is_empty() && migration::run() {
         return;
     }
+    #[cfg(feature = "machine-install")]
+    let mode = match mode.as_str() {
+        "--scheduled" => String::new(),
+        "--uninstall" => {
+            if let Err(error) = scheduled::uninstall() {
+                report(error);
+            }
+            return;
+        }
+        "" => {
+            if let Err(error) = scheduled::launch() {
+                report(error);
+            }
+            return;
+        }
+        _ => mode,
+    };
     if let Err(error) = unsafe { run(&mode) } {
         if mode.is_empty() {
             report(error)

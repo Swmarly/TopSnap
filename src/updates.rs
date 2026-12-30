@@ -76,7 +76,7 @@ fn run(window: HWND, manual: bool) -> Result<()> {
         _ if !manual => return Ok(()),
         _ => return Err("Cannot check GitHub Releases. Check your connection and try again."),
     };
-    validate(&update, cfg!(feature = "ui-access"))?;
+    validate(&update, cfg!(feature = "machine-install"))?;
     let asset = &update.TargetFullRelease;
     let prompt = wide(&format!(
         "TopSnap {} is available. You have {}.\n\nDownload the update and restart TopSnap now?",
@@ -106,9 +106,9 @@ fn run(window: HWND, manual: bool) -> Result<()> {
     Ok(())
 }
 
-fn validate(update: &UpdateInfo, ui_access: bool) -> Result<()> {
+fn validate(update: &UpdateInfo, machine_install: bool) -> Result<()> {
     let asset = &update.TargetFullRelease;
-    let channel_suffix = if ui_access { "-win-uiaccess" } else { "" };
+    let channel_suffix = if machine_install { "-win-machine" } else { "" };
     if asset.PackageId != "TopSnap"
         || asset.FileName != format!("TopSnap-{}{channel_suffix}-full.nupkg", asset.Version)
         || !asset
@@ -170,8 +170,8 @@ fn local_release() {
     let UpdateCheck::UpdateAvailable(mut update) = manager.check_for_updates().unwrap() else {
         panic!("No release")
     };
-    let ui_access = channel == "win-uiaccess";
-    validate(&update, ui_access).unwrap();
+    let machine_install = channel == "win-machine";
+    validate(&update, machine_install).unwrap();
     download(&manager, &update, &config.PackagesDir).unwrap();
     let package = config.PackagesDir.join(&update.TargetFullRelease.FileName);
     fs::write(&package, b"corrupt").unwrap();
@@ -184,6 +184,6 @@ fn local_release() {
         UpdateCheck::NoUpdateAvailable
     ));
     update.TargetFullRelease.PackageId = "Other".into();
-    assert!(validate(&update, ui_access).is_err());
+    assert!(validate(&update, machine_install).is_err());
     fs::remove_dir_all(root).unwrap();
 }

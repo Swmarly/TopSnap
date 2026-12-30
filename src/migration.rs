@@ -20,10 +20,9 @@ fn launch(path: &Path, verb: *const u16) -> bool {
 }
 
 pub fn run() -> bool {
-    let Some(program_files) = std::env::var_os("ProgramFiles") else {
+    let Ok(installed) = crate::install_path::installed_exe() else {
         return false;
     };
-    let installed = Path::new(&program_files).join(r"TopSnap\current	opsnap.exe");
     if installed.is_file() {
         return launch(&installed, w!("open"));
     }

@@ -31,38 +31,15 @@ jobs:
       - name: Test and package both editions
         id: package
         shell: pwsh
-        env:
-          TOPSNAP_SIGNING_PFX: ${{ secrets.TOPSNAP_SIGNING_PFX }}
-          TOPSNAP_SIGNING_PASSWORD: ${{ secrets.TOPSNAP_SIGNING_PASSWORD }}
         run: |
-          $publish = $env:GITHUB_EVENT_NAME -eq 'push' -or '${{ inputs.publish }}' -eq 'true'
-          if ($publish -and $env:GITHUB_EVENT_NAME -ne 'push' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and '${{ inputs.publish }}' -eq 'true' -and $env:GITHUB_REF -ne 'refs/heads/main') {
             throw 'Select main to publish a release, or uncheck Publish to build this ref.'
           }
-          $packageArgs = @{}
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $packageArgs.Tag = $env:GITHUB_REF_NAME
+            ./scripts/package.ps1 -Tag $env:GITHUB_REF_NAME
+          } else {
+            ./scripts/package.ps1
           }
-          if ($publish) {
-            if (!$env:TOPSNAP_SIGNING_PFX) {
-              throw 'Configure TOPSNAP_SIGNING_PFX and TOPSNAP_SIGNING_PASSWORD before publishing.'
-            }
-            $pfx = Join-Path $env:RUNNER_TEMP 'topsnap-signing.pfx'
-            try {
-              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:TOPSNAP_SIGNING_PFX))
-              $importArgs = @{ FilePath = $pfx; CertStoreLocation = 'Cert:\CurrentUser\My' }
-              if ($env:TOPSNAP_SIGNING_PASSWORD) {
-                $importArgs.Password = ConvertTo-SecureString $env:TOPSNAP_SIGNING_PASSWORD -AsPlainText -Force
-              }
-              $certificate = @(Import-PfxCertificate @importArgs | Where-Object HasPrivateKey)
-              if ($certificate.Count -ne 1) { throw 'Expected one signing certificate with a private key.' }
-              $packageArgs.UiAccessSigningThumbprint = $certificate[0].Thumbprint
-            } finally {
-              Remove-Item -LiteralPath $pfx -ErrorAction SilentlyContinue
-              Remove-Item Env:TOPSNAP_SIGNING_PFX, Env:TOPSNAP_SIGNING_PASSWORD -ErrorAction SilentlyContinue
-            }
-          }
-          ./scripts/package.ps1 @packageArgs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-x64
@@ -107,5 +84,5 @@ jobs:
             --title "TopSnap $tag" --generate-notes \
             --notes 'Windows 11 x64: choose **Setup** for in-app updates or **Portable** to run without installing. The JSON and NUPKG files are for the updater.' \
             TopSnap-Portable-x64.zip TopSnap-Setup-x64.exe releases.win.json \
-            "TopSnap-$VERSION-full.nupkg" releases.win-uiaccess.json \
-            "TopSnap-$VERSION-win-uiaccess-full.nupkg" SHA256SUMS.txt
+            "TopSnap-$VERSION-full.nupkg" releases.win-machine.json \
+            "TopSnap-$VERSION-win-machine-full.nupkg" SHA256SUMS.txt
