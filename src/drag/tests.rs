@@ -40,10 +40,34 @@ fn custom_title_bar_and_tab_region() {
         );
         assert!(!window.is_null());
         for position in [-80, -70, -60, -50] {
+            let point = POINT { x: position, y: 10 };
             assert_eq!(
-                hit_test(window, POINT { x: position, y: 10 }) == Some(HTCAPTION as usize),
+                hit_test(window, point) == Some(HTCAPTION as usize),
                 position == -80
             );
+            DRAG.set(Some(Drag {
+                down: point,
+                time: 42,
+                inspected: false,
+                target: None,
+                source_process: 0,
+                detached: None,
+                started: false,
+                release: None,
+            }));
+            inspect_press(window, point, 42);
+            let tracked = DRAG.replace(None);
+            if matches!(position, -80 | -50) {
+                let tracked = tracked.expect("caption and client presses should remain trackable");
+                assert!(tracked.inspected);
+                assert_eq!(tracked.target.unwrap().window, window);
+                assert_ne!(tracked.source_process, 0);
+            } else {
+                assert!(
+                    tracked.is_none(),
+                    "resize borders and caption buttons should cancel drag tracking"
+                );
+            }
         }
         DestroyWindow(window);
         UnregisterClassW(class.lpszClassName, class.hInstance);
@@ -86,6 +110,7 @@ fn native_maximize_command_only_on_release() {
             rect,
             zoomed: false,
             dpi: GetDpiForWindow(window),
+            monitor_dpi: monitor_dpi(window),
         });
         drag.release = Some((POINT { x: 200, y: 0 }, 22));
         let mut message = MSG::default();
@@ -131,15 +156,25 @@ fn native_maximize_command_only_on_release() {
             0
         );
         assert_eq!(message.wParam, SC_MAXIMIZE as usize);
+
+        // Client-area initiated native drag (e.g. winit/egui/Tauri/WPF/Qt custom titlebars)
         let mut process = 0;
         let thread = GetWindowThreadProcessId(window, &mut process);
-        let detached_drag = Drag {
-            target: None,
+        let client_drag = Drag {
+            inspected: true,
+            target: Some(Target {
+                window,
+                thread,
+                rect,
+                zoomed: false,
+                dpi: GetDpiForWindow(window),
+                monitor_dpi: monitor_dpi(window),
+            }),
             started: false,
             source_process: process,
             ..drag
         };
-        DRAG.set(Some(detached_drag));
+        DRAG.set(Some(client_drag));
         movement(
             null_mut(),
             EVENT_SYSTEM_MOVESIZESTART,
@@ -149,8 +184,48 @@ fn native_maximize_command_only_on_release() {
             thread,
             21,
         );
-        assert!(!DRAG.get().unwrap().started);
+        let tracked = DRAG.replace(None).unwrap();
+        assert!(tracked.started);
+        assert_eq!(tracked.target.unwrap().window, window);
+        finish(tracked, 23, window, false);
+        assert_ne!(
+            PeekMessageW(
+                &mut message,
+                window,
+                WM_SYSCOMMAND,
+                WM_SYSCOMMAND,
+                PM_REMOVE
+            ),
+            0
+        );
+        assert_eq!(message.wParam, SC_MAXIMIZE as usize);
+
+        // Detached newly created frame during a client-area drag (e.g. browser/IDE tab tear-off)
+        let other = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            w!("TopSnap source window"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            400,
+            200,
+            500,
+            300,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!other.is_null());
+        let detached_drag = Drag {
+            inspected: true,
+            target: snapshot(other),
+            started: false,
+            source_process: process,
+            ..drag
+        };
+        DRAG.set(Some(detached_drag));
         created(null_mut(), EVENT_OBJECT_CREATE, window, 0, 0, thread, 21);
+        assert_eq!(DRAG.get().unwrap().detached.unwrap().window, window);
         movement(
             null_mut(),
             EVENT_SYSTEM_MOVESIZESTART,
@@ -187,6 +262,145 @@ fn native_maximize_command_only_on_release() {
             0
         );
         assert_eq!(message.wParam, SC_MAXIMIZE as usize);
+
+        // Pooled/unseen window entering MOVESIZESTART without prior EVENT_OBJECT_CREATE
+        let pooled_drag = Drag {
+            inspected: true,
+            target: snapshot(other),
+            detached: None,
+            started: false,
+            source_process: process,
+            ..drag
+        };
+        DRAG.set(Some(pooled_drag));
+        movement(
+            null_mut(),
+            EVENT_SYSTEM_MOVESIZESTART,
+            window,
+            0,
+            0,
+            thread,
+            21,
+        );
+        let tracked = DRAG.replace(None).unwrap();
+        assert!(tracked.started);
+        assert_eq!(tracked.target.unwrap().window, window);
+        assert_ne!(
+            SetWindowPos(
+                window,
+                null_mut(),
+                50,
+                30,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        finish(tracked, 23, window, false);
+        assert_ne!(
+            PeekMessageW(
+                &mut message,
+                window,
+                WM_SYSCOMMAND,
+                WM_SYSCOMMAND,
+                PM_REMOVE
+            ),
+            0
+        );
+        assert_eq!(message.wParam, SC_MAXIMIZE as usize);
+
+        // Custom SetWindowPos drag loop (no EVENT_SYSTEM_MOVESIZESTART/END)
+        let mut before_custom = RECT::default();
+        assert_ne!(GetWindowRect(window, &mut before_custom), 0);
+        let custom_drag = Drag {
+            down: POINT { x: 200, y: 230 },
+            time: 20,
+            inspected: true,
+            target: Some(Target {
+                window,
+                thread,
+                rect: RECT {
+                    left: before_custom.left,
+                    top: before_custom.top + 200,
+                    right: before_custom.right,
+                    bottom: before_custom.bottom + 200,
+                },
+                zoomed: false,
+                dpi: GetDpiForWindow(window),
+                monitor_dpi: monitor_dpi(window),
+            }),
+            source_process: process,
+            detached: None,
+            started: false,
+            release: Some((POINT { x: 200, y: 0 }, 22)),
+        };
+        DRAG.set(Some(custom_drag));
+        finish_with_mode(
+            Drag {
+                started: true,
+                ..custom_drag
+            },
+            22,
+            window,
+            false,
+            Some(false),
+        );
+        assert!(DRAG.get().is_none());
+        assert_ne!(
+            PeekMessageW(
+                &mut message,
+                window,
+                WM_SYSCOMMAND,
+                WM_SYSCOMMAND,
+                PM_REMOVE
+            ),
+            0
+        );
+        assert_eq!(message.wParam, SC_MAXIMIZE as usize);
+
+        // Custom SetWindowPos drag rejected when window did not move or moved opposite direction
+        let opposite_drag = Drag {
+            down: POINT { x: 200, y: 230 },
+            target: Some(Target {
+                window,
+                thread,
+                rect: RECT {
+                    left: before_custom.left,
+                    top: before_custom.top - 50,
+                    right: before_custom.right,
+                    bottom: before_custom.bottom - 50,
+                },
+                zoomed: false,
+                dpi: GetDpiForWindow(window),
+                monitor_dpi: monitor_dpi(window),
+            }),
+            ..custom_drag
+        };
+        DRAG.set(Some(opposite_drag));
+        finish_with_mode(
+            Drag {
+                started: true,
+                ..opposite_drag
+            },
+            22,
+            window,
+            false,
+            Some(false),
+        );
+        DRAG.set(None);
+        assert_eq!(
+            PeekMessageW(
+                &mut message,
+                window,
+                WM_SYSCOMMAND,
+                WM_SYSCOMMAND,
+                PM_REMOVE
+            ),
+            0
+        );
+
+        DestroyWindow(other);
         DestroyWindow(window);
     }
 }
@@ -200,6 +414,7 @@ fn sample() -> Drag {
     Drag {
         down: POINT { x: 90, y: 100 },
         time: 20,
+        inspected: true,
         started: true,
         source_process: 0,
         detached: None,
@@ -215,34 +430,36 @@ fn sample() -> Drag {
             },
             zoomed: false,
             dpi: 96,
+            monitor_dpi: 96,
         }),
     }
 }
 #[test]
 fn fast_release_and_clock_wrap() {
     let mut drag = sample();
-    assert!(eligible(drag, 22, FINAL, SCREEN, false, 96));
-    assert!(!eligible(drag, 21, FINAL, SCREEN, false, 96));
+    assert!(eligible(drag, 22, FINAL, SCREEN, false, 96, 96));
+    assert!(!eligible(drag, 21, FINAL, SCREEN, false, 96, 96));
     drag.time = u32::MAX - 1;
-    assert!(eligible(drag, 23, FINAL, SCREEN, false, 96));
+    assert!(eligible(drag, 23, FINAL, SCREEN, false, 96, 96));
 }
 #[test]
 fn clicks_held_and_cancelled() {
     let mut drag = sample();
-    assert!(!eligible(drag, 23, FINAL, SCREEN, true, 96));
+    assert!(!eligible(drag, 23, FINAL, SCREEN, true, 96, 96));
     assert!(!eligible(
         drag,
         23,
         drag.target.unwrap().rect,
         SCREEN,
         false,
+        96,
         96
     ));
     drag.started = false;
-    assert!(!eligible(drag, 23, FINAL, SCREEN, false, 96));
+    assert!(!eligible(drag, 23, FINAL, SCREEN, false, 96, 96));
     drag.started = true;
     drag.release = None;
-    assert!(!eligible(drag, 23, FINAL, SCREEN, false, 96));
+    assert!(!eligible(drag, 23, FINAL, SCREEN, false, 96, 96));
     DRAG.set(Some(drag));
     let key = KBDLLHOOKSTRUCT {
         vkCode: VK_ESCAPE as u32,
@@ -273,10 +490,10 @@ fn resize_or_client_origin() {
             ..original
         },
     ] {
-        assert!(!eligible(drag, 23, rect, SCREEN, false, 96));
+        assert!(!eligible(drag, 23, rect, SCREEN, false, 96, 96));
     }
     drag.target = None;
-    assert!(!eligible(drag, 23, FINAL, SCREEN, false, 96));
+    assert!(!eligible(drag, 23, FINAL, SCREEN, false, 96, 96));
 }
 #[test]
 fn dpi_transition_and_native_restore() {
@@ -286,10 +503,46 @@ fn dpi_transition_and_native_restore() {
         bottom: 347,
         ..FINAL
     };
-    assert!(!eligible(drag, 23, scaled, SCREEN, false, 96));
-    assert!(eligible(drag, 23, scaled, SCREEN, false, 144));
+    assert!(!eligible(drag, 23, scaled, SCREEN, false, 96, 96));
+    assert!(eligible(drag, 23, scaled, SCREEN, false, 144, 96));
+    assert!(eligible(drag, 23, scaled, SCREEN, false, 96, 120));
     drag.target.as_mut().unwrap().zoomed = true;
-    assert!(eligible(drag, 23, scaled, SCREEN, false, 96));
+    assert!(eligible(drag, 23, scaled, SCREEN, false, 96, 96));
+}
+#[test]
+fn hit_classification_and_overhang() {
+    assert!(!disallowed_hit(HTCAPTION as usize));
+    assert!(!disallowed_hit(HTCLIENT as usize));
+    assert!(!disallowed_hit(HTBORDER as usize));
+    assert!(disallowed_hit(HTTOP as usize));
+    assert!(disallowed_hit(HTLEFT as usize));
+    assert!(disallowed_hit(HTBOTTOMRIGHT as usize));
+    assert!(disallowed_hit(HTMAXBUTTON as usize));
+    assert!(disallowed_hit(HTCLOSE as usize));
+
+    let right_monitor = RECT {
+        left: 2560,
+        top: 0,
+        right: 5120,
+        bottom: 1440,
+    };
+    let overhanging = RECT {
+        left: 1500,
+        top: 0,
+        right: 3000,
+        bottom: 800,
+    };
+    assert!(intersects(overhanging, right_monitor));
+    assert!(!intersects(
+        RECT {
+            left: 100,
+            top: 0,
+            right: 1500,
+            bottom: 800,
+        },
+        right_monitor
+    ));
+    assert_eq!(clamp_to_work(overhanging, right_monitor), (2560, 0));
 }
 #[test]
 fn boundaries() {

@@ -123,6 +123,7 @@ unsafe extern "system" fn procedure(
     match message {
         TRAY if matches!(param as u32, WM_RBUTTONUP | WM_LBUTTONUP) => menu(window),
         drag::PRESS => drag::press(word as u32),
+        drag::RELEASE => drag::release(word as u32),
         #[cfg(feature = "installed")]
         WM_TIMER if word == crate::updates::TIMER => crate::updates::check(window, false),
         WM_CLOSE => PostQuitMessage(0),
